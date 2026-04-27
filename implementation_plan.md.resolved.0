@@ -1,0 +1,675 @@
+# 🚗 Plan de Implementación — Sistema de Turnos: Licencias de Conducir
+
+> **Alcance:** Módulo de gestión de turnos para el trámite de **Licencias de Conducir** (Sistema = 1).  
+> **Stack:** .NET 8 (ASP.NET Core Web API) · React 18 · SQL Server  
+> **Patrón:** N-Layer basado en la arquitectura de `rsFoodtrucks`  
+> **Referencia SP:** `TUR2_TurnosGEN` + `TUR2_ABM_Turnos` (analizados previamente)
+
+---
+
+## User Review Required
+
+> [!IMPORTANT]
+> Las siguientes decisiones de diseño requieren validación antes de iniciar el desarrollo:
+> 1. **Autenticación ciudadano:** ¿El ciudadano se identifica solo con DNI/Tipo de doc (como en el SP original), o se requiere un sistema de login con cuenta?
+> 2. **Autenticación agentes internos:** ¿Se mantiene LDAP (Active Directory) o se migra a otro IDP?
+> 3. **Migración de datos:** ¿Se migran las tablas `TUR_*` existentes a SQL Server o se parte de un esquema nuevo?
+> 4. **Trámites incluidos en v1:** ¿Se implementan todos los trámites del Sistema 1 (incluidas clases teóricas 59/63/64/60) o se prioriza un subconjunto?
+> 5. **Notificaciones:** ¿Se requiere envío de email/SMS de confirmación de turno?
+
+> [!WARNING]
+> El SP `TUR2_TurnosGEN` usa `SET DATEFIRST 1` (lunes como día 1). Toda la lógica de calendario del backend **debe respetar este estándar** o se producirán errores silenciosos en los filtros de día de semana.
+
+---
+
+## Descripción del Sistema
+
+El sistema reemplaza los stored procedures `TUR2_TurnosGEN` y `TUR2_ABM_Turnos` con una API REST moderna. Expone:
+
+- **Grilla de disponibilidad** en tiempo real (equivalente a `TUR2_TurnosGEN`)
+- **Alta, Baja y Modificación** de turnos con todas las reglas de negocio (equivalente a `TUR2_ABM_Turnos`)
+- **Panel de consulta** para agentes internos
+- **Frontend React** para ciudadanos (externo) y agentes (interno)
+
+---
+
+## Proposed Changes
+
+---
+
+### Base de Datos (SQL Server)
+
+#### [NEW] Esquema `TUR` — Tablas principales
+
+```mermaid
+erDiagram
+    TUR_Sistemas ||--o{ TUR_Sistemas_Lugares : ""
+    TUR_Sistemas_Lugares ||--o{ TUR_Tramites_Pasos : ""
+    TUR_Tramites_Pasos ||--o{ TUR_Horarios : ""
+    TUR_Tramites_Pasos ||--o{ TUR_Lugar_Tramite : ""
+    TUR_Lugares ||--o{ TUR_Sistemas_Lugares : ""
+    TUR_Lugares ||--o{ TUR_Fecha_Lugar_SinAtencion : ""
+    TUR_Pasos ||--o{ TUR_Tramites_Pasos : ""
+    TUR_Tramites ||--o{ TUR_Tramites_Pasos : ""
+    TUR_Turnos ||--o{ TUR_Pasos_Realizados : ""
+    TUR_Turnos_Resumen }|--|| TUR_Sistemas : ""
+    TUR_Feriados }o--o{ TUR_Sistemas : ""
+    TUR_Agentes_Pasos }o--|| TUR_Tramites_Pasos : ""
+
+    TUR_Sistemas {
+        smallint CodSistema PK
+        string Descripcion
+        int DiasTurnos
+    }
+    TUR_Lugares {
+        smallint CodLugar PK
+        string DescLugar
+        char Vigencia
+    }
+    TUR_Pasos {
+        smallint CodPaso PK
+        string DescPaso
+    }
+    TUR_Tramites {
+        smallint CodTramite PK
+        string DescTramite
+    }
+    TUR_Sistemas_Lugares {
+        smallint CodSistema PK
+        smallint CodLugar PK
+        smallint CodPaso PK
+        int Duracion
+        int CantTramites
+    }
+    TUR_Tramites_Pasos {
+        smallint CodLugar PK
+        smallint CodSistema PK
+        smallint CodTramite PK
+        smallint NroPaso PK
+        smallint CodPaso
+        char Vigencia
+        char Publicacion
+        char PublicaINT
+        char PublicaEXT
+    }
+    TUR_Horarios {
+        int Id PK
+        smallint CodLugar
+        smallint CodSistema
+        smallint CodTramite
+        smallint NroPaso
+        int Dia
+        time HoraInicio
+        time HoraFin
+        int CantTramites
+        datetime FechaDesde
+        datetime FechaHasta
+        char Vigencia
+    }
+    TUR_Lugar_Tramite {
+        smallint CodLugar PK
+        smallint CodSistema PK
+        smallint CodTramite PK
+        char Vigencia
+        char DiasAtencion
+    }
+    TUR_Feriados {
+        date Fecha PK
+        string Descripcion
+    }
+    TUR_Fecha_Lugar_SinAtencion {
+        int Id PK
+        smallint Lugar
+        date Fecha
+        time Desde
+        time Hasta
+        string Motivo
+    }
+    TUR_Turnos {
+        int NroTurno PK
+        smallint CodLugar PK
+        smallint CodSistema PK
+        smallint CodTramite PK
+        smallint NroPaso PK
+        datetime FechaTurno PK
+        char CodDoc
+        int NroDoc
+        char Origen
+        char Tipo
+        string Observaciones
+        datetime FechaAlta
+    }
+    TUR_Pasos_Realizados {
+        int Id PK
+        int NroTurno
+        smallint CodLugar
+        smallint CodSistema
+        smallint CodTramite
+        smallint NroPaso
+        datetime FechaTurno
+        datetime HoraLlamado
+        datetime HoraPase
+        datetime HoraFin
+        char Aprobado
+    }
+    TUR_Turnos_Resumen {
+        smallint CodLugar PK
+        smallint CodSistema PK
+        smallint NroPaso PK
+        datetime FechaTurno PK
+        char Tipo PK
+        int Cantidad
+        datetime FechaSinHora
+    }
+    TUR_Agentes_Pasos {
+        int Id PK
+        string CodAgente
+        smallint CodLugar
+        smallint CodSistema
+        smallint CodTramite
+        char Vigencia
+    }
+    TUR_Parametros {
+        int Id PK
+        smallint Sistema
+        smallint Lugar
+        string NombreParam
+        string Valor
+    }
+```
+
+> **Tablas heredadas compatibles** con la lógica original del SP. Todas en schema `dbo`, prefijo `TUR_`.
+
+#### [NEW] Tabla `LC_Resultados` (Exámenes — ya existente en el sistema legado)
+
+| Columna | Tipo | Descripción |
+|---------|------|-------------|
+| `CodDoc` | `char(5)` | Tipo documento |
+| `NroDoc` | `int` | Número documento |
+| `CodTramite` | `smallint` | Trámite del examen |
+| `Fecha` | `datetime` | Fecha del examen |
+| `Aprobado` | `char(1)` | `'S'` / `'N'` |
+
+#### [NEW] Tabla `POL_Personas` (Policía Local — fuera del scope v1, pero documentada)
+
+---
+
+### Backend — ASP.NET Core 8 Web API
+
+#### Estructura de carpetas (basada en rsFoodtrucks)
+
+```
+rsLicencias/
+├── Controllers/
+│   ├── AccountController.cs          ← Login (LDAP → JWT)
+│   ├── DisponibilidadController.cs   ← GET grilla de turnos disponibles
+│   ├── TurnosController.cs           ← ABM de turnos
+│   ├── LugaresController.cs          ← CRUD sedes (Admin)
+│   ├── TramitesController.cs         ← CRUD trámites (Admin)
+│   ├── HorariosController.cs         ← CRUD horarios (Admin)
+│   ├── FeriadosController.cs         ← CRUD feriados (Admin)
+│   └── AgentesController.cs          ← CRUD habilitaciones agentes (Admin)
+│
+├── Services/
+│   ├── DisponibilidadService/
+│   │   ├── IDisponibilidadService.cs
+│   │   └── DisponibilidadService.cs  ← Motor equivalente a TUR2_TurnosGEN
+│   ├── TurnosService/
+│   │   ├── ITurnosService.cs
+│   │   └── TurnosService.cs          ← Reglas de negocio ABM (TUR2_ABM_Turnos)
+│   ├── CalendarioService/
+│   │   ├── ICalendarioService.cs
+│   │   └── CalendarioService.cs      ← Cálculo de slots por día/hora
+│   ├── ValidacionesService/
+│   │   ├── IValidacionesService.cs
+│   │   └── ValidacionesService.cs    ← Reglas por trámite (turno único, desaprobaciones, etc.)
+│   └── ConfiguracionService/         ← Sedes, trámites, horarios, feriados
+│       ├── IConfiguracionService.cs
+│       └── ConfiguracionService.cs
+│
+├── DataAccess/
+│   ├── Interfaces/
+│   │   └── IRepositoryAsync.cs       ← Idéntico a rsFoodtrucks
+│   └── Servicios/
+│       └── RepositoryAsync.cs        ← Idéntico a rsFoodtrucks
+│
+├── Models/
+│   ├── ApplicationDbContext.cs
+│   ├── TUR_Sistemas.cs
+│   ├── TUR_Lugares.cs
+│   ├── TUR_Tramites.cs
+│   ├── TUR_Pasos.cs
+│   ├── TUR_Horarios.cs
+│   ├── TUR_Turnos.cs
+│   ├── TUR_Pasos_Realizados.cs
+│   ├── TUR_Turnos_Resumen.cs
+│   ├── TUR_Feriados.cs
+│   ├── TUR_Sistemas_Lugares.cs
+│   ├── TUR_Tramites_Pasos.cs
+│   ├── TUR_Lugar_Tramite.cs
+│   ├── TUR_Agentes_Pasos.cs
+│   ├── TUR_Parametros.cs
+│   └── LC_Resultados.cs
+│
+├── DTOs/
+│   ├── Disponibilidad/
+│   │   ├── DisponibilidadRequestDto.cs
+│   │   └── SlotDisponibleDto.cs
+│   ├── Turnos/
+│   │   ├── AltaTurnoDto.cs
+│   │   ├── BajaTurnoDto.cs
+│   │   ├── ModificacionTurnoDto.cs
+│   │   └── TurnoDetalleDto.cs
+│   ├── Configuracion/
+│   │   ├── LugarDto.cs
+│   │   ├── TramiteDto.cs
+│   │   ├── HorarioDto.cs
+│   │   └── FeriadoDto.cs
+│   └── Auth/
+│       └── LoginDto.cs
+│
+├── Mapping/
+│   └── AutoMapperProfiles/
+│       ├── TurnosProfile.cs
+│       └── ConfiguracionProfile.cs
+│
+├── Exceptions/              ← Mismo patrón de rsFoodtrucks
+│   ├── BadRequestException.cs
+│   ├── NotFoundException.cs
+│   └── UnauthorizedAccessException.cs
+│
+├── Utility/
+│   ├── GlobalErrorHandlingMiddleware.cs
+│   ├── LdapManager.cs               ← Reutilizable de rsFoodtrucks
+│   └── CalendarioHelper.cs          ← DATEFIRST=1, IsHoliday, etc.
+│
+├── Models/Common/
+│   ├── ServiceResponse.cs           ← Idéntico a rsFoodtrucks
+│   ├── PagedResponse.cs
+│   └── QueryParams.cs
+│
+├── Startup.cs / Program.cs
+└── appsettings.json
+```
+
+---
+
+#### [NEW] `DisponibilidadService.cs` — Núcleo del sistema
+
+Este servicio **reimplementa la lógica de `TUR2_TurnosGEN`** en C#. Es el componente más crítico.
+
+```mermaid
+flowchart TD
+    A["GetSlotsDisponibles(request)"] --> B["ValidarYCalcularFechas()"]
+    B --> C{"Sistema 6 - Policía?\n(fuera de scope v1)"}
+    C -->|No| D["CalcularFechaFinal()\nvía TUR_Sistemas.DiasTurnos"]
+    D --> E{FechaInicio > FechaFinal?}
+    E -->|Sí| ERR["throw BadRequestException\n'Licencia aún vigente'"]
+    E -->|No| F["GenerarPlantillaHorarios()\n#TmpDiaTurno equivalente"]
+    F --> G["ExpandirAFechasConcretas()\n#TmpCalendario equivalente"]
+    G --> H["CargarDemandaReal()\n#TUR_Turnos_Resumen_PorHora"]
+    G --> I["CargarOfertaMaxima()\n#TUR_Turnos_Oferta_PorHora"]
+    H --> J["FiltrarSlotsSaturados()\nDELETE equivalente + regla tramite 44"]
+    I --> J
+    J --> K{"@Usuario != null?"}
+    K -->|Sí| L["FiltrarPorAgente()\nTUR_Agentes_Pasos"]
+    K -->|No| M["RetornarTop100Slots()"]
+    L --> M
+```
+
+**Métodos internos clave:**
+
+| Método | Equivalente SP | Descripción |
+|--------|---------------|-------------|
+| `GenerarPlantillaHorarios()` | `#TmpDiaTurno` | Itera desde `HoraInicio` sumando `Duracion` min hasta `HoraFin` |
+| `ExpandirAFechasConcretas()` | `#TmpCalendario` | Cruza fechas × horarios filtrando feriados, cierres, días pares/impares |
+| `CargarDemandaReal()` | `#TUR_Turnos_Resumen_PorHora` | Agrupa `TUR_Turnos_Resumen` por hora sin minutos |
+| `CargarOfertaMaxima()` | `#TUR_Turnos_Oferta_PorHora` | Agrupa la grilla por hora sin minutos |
+| `FiltrarSlotsSaturados()` | `DELETE #TmpCalendario` | Aplica regla hora + día + excepción tramite 44 |
+| `EsDiaAtencion()` | `DiasAtencion P/I/T` | Pares / Impares / Todos |
+
+---
+
+#### [NEW] `TurnosService.cs` — Reglas de negocio ABM
+
+Implementa `TUR2_ABM_Turnos`. Tiene tres entrypoints:
+
+```csharp
+Task<TurnoDetalleDto> AltaTurnoAsync(AltaTurnoDto dto);   // @AltaModi = 0
+Task BajaTurnoAsync(BajaTurnoDto dto);                     // @AltaModi = 1
+Task ModificarTurnoAsync(ModificacionTurnoDto dto);        // @AltaModi = 2
+```
+
+##### Alta — Flujo de validaciones ordenadas
+
+```mermaid
+flowchart TD
+    A[AltaTurno] --> B{"Tipo = 'T'?\nTurno normal"}
+    B -->|Sí| C[Verificar disponibilidad\nvía DisponibilidadService]
+    C -->|No disponible| E1["BadRequestException\n'Turno ya no disponible'"]
+    C -->|OK| D
+    B -->|No| D
+
+    D --> F{Sistema = 1\nLicencias}
+    F --> G["CargarTurnosVigentes()\n#TmpReservas"]
+    G --> H[ValidarTurnoUnicoGeneral]
+    H -->|Falla| E2["BadRequestException\n'Ya posee un turno vigente'"]
+    H -->|OK| I[ValidarDesaprobaciones\n3x en 1 año - tramites 38/39/46]
+    I -->|Bloqueado| E3["BadRequestException\n'Debe esperar hasta [fecha]'"]
+    I -->|OK| J[ValidarPrerrequisitoClasesTeo\nsolo si tramite 17 o 66]
+    J -->|Falta clase| E4["BadRequestException\n'Debe asistir a clases teóricas'"]
+    J -->|OK| K[CalcularNroTurno]
+    K --> L[InsertTurno + InsertPasoRealizado\n+ UpdateResumen]
+    L --> M[RetornarTurnoDetalle]
+```
+
+##### Reglas de turno único — Lista de excepciones (trámites coexistentes)
+
+| `CodTramite` | Descripción | Puede coexistir con otro turno |
+|---|---|---|
+| `2` | Original | ✅ Sí |
+| `9`, `18`, `40` | Internos | ✅ Sí |
+| `59` | Teórico SV Virtual | ✅ Sí |
+| `60` | Teórico Leg Virtual | ✅ Sí |
+| `63` | Teórico SV Presencial | ✅ Sí |
+| `64` | Teórico Leg Presencial | ✅ Sí |
+| Todos los demás | — | ❌ No (turno único) |
+
+##### Baja — Reglas de cancelación
+
+- Parámetro `MINHSCANCELTUR` leído de `TUR_Parametros` (default: **480 min**)
+- Condición: `HoraLlamado IS NULL` AND `DATEDIFF(min, now, FechaTurno) > minHs`
+
+##### Numeración de turno (esquema post-2012)
+
+```
+NroTurno = HHMM * 100 + correlativo dentro de ese horario
+Ejemplo: 07:33 → 073301, 073302, ...
+```
+
+---
+
+#### [NEW] `ValidacionesService.cs` — Centraliza las reglas de negocio
+
+| Método | Descripción |
+|--------|-------------|
+| `TieneReservaVigenteAsync(codDoc, nroDoc, codSistema)` | Verifica turno vigente |
+| `EsTramiteExcepcion(codTramite)` | Evalúa si el trámite puede coexistir |
+| `VerificarDesaprobacionesAsync(codDoc, nroDoc, codTramite)` | Bloqueo por 3 desaprobaciones |
+| `VerificarPrerrequisitoClasesAsync(codDoc, nroDoc)` | Asistencia a clases teóricas |
+
+---
+
+#### [NEW] API REST — Endpoints
+
+##### `DisponibilidadController` — `/api/disponibilidad`
+
+| Método | Ruta | Auth | Descripción |
+|--------|------|------|-------------|
+| `GET` | `/api/disponibilidad` | Público | Retorna slots disponibles |
+
+**Query params:** `codLugar`, `codSistema=1`, `codTramite`, `nroPaso`, `fechaInicio`, `fechaFinal`, `origen` (`E`/`I`), `codDoc`, `nroDoc`, `usuario`
+
+**Response:** `ServiceResponse<List<SlotDisponibleDto>>`
+
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "personas": 3,
+      "codLugar": 1,
+      "codSistema": 1,
+      "codTramite": 2,
+      "nroPaso": 1,
+      "sinForma": "2026-05-10T07:33:00",
+      "fecha": "10 May 2026 07:33",
+      "dia": "Dom",
+      "descPaso": "Inicio",
+      "descLugar": "El Gaucho"
+    }
+  ]
+}
+```
+
+##### `TurnosController` — `/api/turnos`
+
+| Método | Ruta | Auth | Descripción |
+|--------|------|------|-------------|
+| `POST` | `/api/turnos` | Público / JWT | Alta de turno |
+| `DELETE` | `/api/turnos/{id}` | JWT | Baja de turno |
+| `PUT` | `/api/turnos/{id}` | JWT | Modificar documento |
+| `GET` | `/api/turnos/ciudadano` | Público | Mis turnos (por doc) |
+| `GET` | `/api/turnos/{id}` | JWT (Agente) | Detalle de turno |
+
+##### `ConfiguracionController` — `/api/config/**` (Admin Only)
+
+| Método | Ruta | Descripción |
+|--------|------|-------------|
+| `GET/POST/PUT/DELETE` | `/api/config/lugares` | ABM Sedes |
+| `GET/POST/PUT/DELETE` | `/api/config/tramites` | ABM Trámites |
+| `GET/POST/PUT/DELETE` | `/api/config/horarios` | ABM Franjas horarias |
+| `GET/POST/PUT/DELETE` | `/api/config/feriados` | ABM Feriados |
+| `GET/POST/PUT/DELETE` | `/api/config/cierres` | ABM Cierres temporarios |
+| `GET/POST/PUT/DELETE` | `/api/config/agentes` | Habilitaciones de agentes |
+
+---
+
+#### [NEW] Autenticación y Autorización (igual que rsFoodtrucks)
+
+```mermaid
+sequenceDiagram
+    participant Ciudadano
+    participant Agente
+    participant API
+    participant LDAP
+
+    Ciudadano->>API: GET /disponibilidad (sin token)
+    Ciudadano->>API: POST /turnos (sin token, solo DNI)
+    Agente->>API: POST /account/login {usuario, pass}
+    API->>LDAP: Bind
+    LDAP-->>API: OK
+    API-->>Agente: JWT (Role=Agente o Admin)
+    Agente->>API: endpoints con Bearer JWT
+```
+
+**Roles:**
+- **`Ciudadano`** (anónimo): Puede consultar disponibilidad y dar de alta/baja SUS turnos (validando por DNI)
+- **`Agente`**: Mismo que ciudadano + consulta de turnos ajenos + grilla interna
+- **`Admin`**: Todo + ABM de configuración
+
+---
+
+### Frontend — React 18
+
+#### Estructura de carpetas
+
+```
+client/
+├── public/
+├── src/
+│   ├── api/
+│   │   ├── disponibilidadApi.js   ← axios calls a /api/disponibilidad
+│   │   ├── turnosApi.js           ← axios calls a /api/turnos
+│   │   └── authApi.js             ← login / token
+│   │
+│   ├── components/
+│   │   ├── common/
+│   │   │   ├── Spinner.jsx
+│   │   │   ├── Alert.jsx
+│   │   │   └── Modal.jsx
+│   │   ├── grilla/
+│   │   │   ├── GrillaDisponibilidad.jsx    ← Tabla/calendario de slots
+│   │   │   ├── SlotCard.jsx               ← Card de cada turno disponible
+│   │   │   └── FiltrosTramite.jsx         ← Selector Lugar / Trámite / Fecha
+│   │   ├── turnos/
+│   │   │   ├── ConfirmacionTurno.jsx      ← Pantalla de confirmación
+│   │   │   ├── MisTurnos.jsx              ← Lista de turnos del ciudadano
+│   │   │   └── CancelacionTurno.jsx       ← Modal de cancelación con validación
+│   │   └── admin/
+│   │       ├── ABMHorarios.jsx
+│   │       ├── ABMFeriados.jsx
+│   │       └── ABMCierres.jsx
+│   │
+│   ├── pages/
+│   │   ├── HomePage.jsx            ← Landing: elegir trámite
+│   │   ├── CalendarioPage.jsx      ← Grilla de disponibilidad + selección
+│   │   ├── DatosPersonalesPage.jsx ← Ingreso DNI + confirmación
+│   │   ├── ComprobantePage.jsx     ← QR / PDF del turno
+│   │   ├── MisTurnosPage.jsx       ← Consulta por DNI
+│   │   └── admin/
+│   │       ├── LoginPage.jsx
+│   │       └── DashboardPage.jsx
+│   │
+│   ├── context/
+│   │   ├── AuthContext.jsx         ← JWT + roles
+│   │   └── TurnoContext.jsx        ← Estado del flujo de reserva
+│   │
+│   ├── hooks/
+│   │   ├── useDisponibilidad.js
+│   │   └── useTurno.js
+│   │
+│   ├── utils/
+│   │   └── dateUtils.js            ← Formateo fechas (DATEFIRST=1 aware)
+│   │
+│   ├── App.jsx
+│   ├── router.jsx                  ← React Router v6
+│   └── main.jsx
+│
+├── package.json
+└── vite.config.js                  ← Vite 5
+```
+
+#### Flujo de usuario (ciudadano)
+
+```mermaid
+flowchart LR
+    H[HomePage\nElegir trámite] --> C[CalendarioPage\nGrilla de slots]
+    C --> D[DatosPersonalesPage\nIngresar DNI]
+    D --> V{Validación backend\nreglas de negocio}
+    V -->|Error| D
+    V -->|OK| P[ComprobantePage\nNro de turno + PDF]
+    P --> M[MisTurnosPage\nConsultar mis turnos]
+```
+
+---
+
+### DI Registration (Program.cs / Startup.cs)
+
+```csharp
+// Servicios de dominio
+builder.Services.AddScoped<IDisponibilidadService, DisponibilidadService>();
+builder.Services.AddScoped<ITurnosService, TurnosService>();
+builder.Services.AddScoped<IValidacionesService, ValidacionesService>();
+builder.Services.AddScoped<ICalendarioService, CalendarioService>();
+builder.Services.AddScoped<IConfiguracionService, ConfiguracionService>();
+
+// Repositorio genérico (idéntico a rsFoodtrucks, port a SQL Server)
+builder.Services.AddScoped(typeof(IRepositoryAsync<>), typeof(RepositoryAsync<>));
+
+// Infraestructura
+builder.Services.AddDbContext<ApplicationDbContext>(opts =>
+    opts.UseSqlServer(connStr).UseLazyLoadingProxies());
+builder.Services.AddAutoMapper(typeof(TurnosProfile));
+builder.Services.AddSingleton<LdapManager>();
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)...
+```
+
+---
+
+## Diferencias vs. arquitectura rsFoodtrucks
+
+| Aspecto | rsFoodtrucks | rsLicencias |
+|---------|-------------|-------------|
+| Framework | .NET Core 3.1 | **.NET 8** |
+| Base de datos | PostgreSQL (Npgsql) | **SQL Server (EF Core SqlServer)** |
+| ORM | EF Core 3.1 | **EF Core 8** |
+| Imágenes | byte[] en BD | **N/A** (sin imágenes en v1) |
+| Serialización | Newtonsoft.Json | **System.Text.Json** |
+| Auth ciudadano | N/A | **DNI como identidad pública** |
+| Auth interno | LDAP + JWT | **LDAP + JWT (reutilizado)** |
+| Dominio | Food trucks | **Turno de Licencias** |
+| Lógica de negocio | CRUD simple | **Motor de disponibilidad + 6 reglas de validación** |
+
+---
+
+## Open Questions
+
+> [!IMPORTANT]
+> **Antes de iniciar Fase 2 (servicios de dominio):**
+> 1. ¿Se mantiene la tabla `TUR_Turnos_Resumen` como pre-agregado (para performance) o se recalcula on-demand desde `TUR_Turnos`?
+> 2. ¿El campo `Tipo` en turno puede ser `'S'` (sobreturno) desde el frontend ciudadano, o solo desde interfaz interna?
+
+> [!WARNING]
+> La regla de **días alternos** (`DiasAtencion = 'P'/'I'`) depende del número de día del mes (no del día de la semana). Verificar si hay sedes de Licencias que lo usen antes de priorizar esa funcionalidad.
+
+---
+
+## Verification Plan
+
+### Automated Tests
+
+- **Unit tests** (xUnit):
+  - `CalendarioService`: Generar plantilla de horarios con distintas duraciones
+  - `DisponibilidadService`: Slots saturados no aparecen en resultado
+  - `ValidacionesService`: Regla 3 desaprobaciones, prerrequisito clases teóricas, turno único
+
+- **Integration tests**:
+  - POST `/api/turnos` → Concurrencia: dos requests simultáneos para el mismo slot → solo uno debe tener éxito
+  - GET `/api/disponibilidad` → Slot eliminado del resultado cuando cupo por hora es 0
+
+- **End-to-end** (Playwright/Cypress):
+  - Flujo completo ciudadano: Seleccionar trámite → ver grilla → confirmar turno → ver comprobante
+
+### Manual Verification
+
+- Comparar output de `TUR2_TurnosGEN` (SP legado) vs. `GET /api/disponibilidad` para el mismo set de parámetros → resultado debe ser idéntico
+- Verificar que `SET DATEFIRST 1` se respeta en la lógica C# para `DayOfWeek` (en .NET, `DayOfWeek.Monday = 1`, consistente)
+
+---
+
+## Plan de Fases
+
+### Fase 1 — Infraestructura y modelo de datos *(~2 semanas)*
+- [ ] Crear proyecto `rsLicencias` (.NET 8 Web API)
+- [ ] Configurar EF Core 8 + SQL Server
+- [ ] Definir entidades y `ApplicationDbContext`
+- [ ] Aplicar migraciones (schema vacío o desde BD legada)
+- [ ] Implementar `RepositoryAsync<T>` (port de rsFoodtrucks)
+- [ ] Configurar `GlobalErrorHandlingMiddleware`
+- [ ] Configurar JWT + LDAP (reutilizar `LdapManager`)
+- [ ] `AccountController` + Login
+
+### Fase 2 — Motor de disponibilidad *(~3 semanas)*
+- [ ] `CalendarioHelper.cs` (iteración de horarios, DATEFIRST=1)
+- [ ] `DisponibilidadService` completo (pipeline de 4 pasos)
+- [ ] `DisponibilidadController` con GET principal
+- [ ] Unit tests de disponibilidad
+- [ ] Validación comparativa vs. SP legado
+
+### Fase 3 — ABM de turnos *(~3 semanas)*
+- [ ] `ValidacionesService` (todas las reglas de Sistema 1)
+- [ ] `TurnosService.AltaTurnoAsync` (con concurrencia optimista)
+- [ ] `TurnosService.BajaTurnoAsync` (con `MINHSCANCELTUR`)
+- [ ] `TurnosService.ModificarTurnoAsync`
+- [ ] `TurnosController` completo
+- [ ] Integration tests alta/baja simultánea
+
+### Fase 4 — Configuración y Admin *(~2 semanas)*
+- [ ] `ConfiguracionService` + controladores
+- [ ] ABM Horarios, Feriados, Cierres, Agentes (Admin)
+- [ ] ABM Lugares, Trámites, Sistemas
+
+### Fase 5 — Frontend React *(~4 semanas)*
+- [ ] Setup Vite + React Router v6
+- [ ] `AuthContext` + Login page
+- [ ] `GrillaDisponibilidad` (calendar/tabla de slots)
+- [ ] Flujo de reserva (3 pasos: trámite → slot → datos → comprobante)
+- [ ] `MisTurnos` (cancelación por ciudadano)
+- [ ] Panel Admin (horarios, feriados)
+- [ ] Tests E2E
+
+### Fase 6 — QA y Deploy *(~1 semana)*
+- [ ] Comparación exhaustiva vs SPs legados
+- [ ] Docker Compose (API + React + SQL Server)
+- [ ] Documentación Swagger/OpenAPI

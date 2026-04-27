@@ -1,0 +1,1100 @@
+# 🚗 Plan de Implementación — Sistema Integral de Turnos: Licencias de Conducir
+
+> **Alcance:** Sistema completo de **Reserva Web + Atención Presencial con Colas y Llamadores**  
+> **Trámite principal:** Licencias de Conducir (Sistema = 1)  
+> **Stack:** .NET 8 (ASP.NET Core Web API) · React 18 · SQL Server · SignalR  
+> **Patrón:** N-Layer basado en la arquitectura de `rsFoodtrucks`  
+> **Referencia SP:** `TUR2_TurnosGEN` + `TUR2_ABM_Turnos` · Modelo `TurnosNuevo.dm2`
+
+### Módulos del sistema
+
+| Módulo | Descripción | Usuarios |
+|--------|-------------|----------|
+| **A — Reserva Web** | Alta/Baja/Modificación de turnos + grilla de disponibilidad | Ciudadano (público) |
+| **B — Ventanilla Interna** | Buscar/crear/sobreturno desde mostrador | Agente interno |
+| **C — Cola de Espera** | Gestión de la cola presencial en tiempo real | Agente + Ciudadano en sala |
+| **D — Box / Llamador** | Pantalla del agente para llamar al siguiente | Agente en box |
+| **E — Pantalla LCD** | Display público que muestra el turno llamado | Pantalla en sala |
+| **F — Supervisor** | Monitor de colas, productividad y estado de boxes | Supervisor/Admin |
+
+---
+
+## User Review Required
+
+> [!IMPORTANT]
+> Las siguientes decisiones de diseño requieren validación antes de iniciar el desarrollo:
+> 1. **Autenticación ciudadano:** ¿El ciudadano se identifica solo con DNI/Tipo de doc (como en el SP original), o se requiere un sistema de login con cuenta?
+> 2. **Autenticación agentes internos:** ¿Se mantiene LDAP (Active Directory) o se migra a otro IDP?
+> 3. **Migración de datos:** ¿Se migran las tablas `TUR_*` existentes a SQL Server o se parte de un esquema nuevo?
+> 4. **Trámites incluidos en v1:** ¿Se implementan todos los trámites del Sistema 1 (incluidas clases teóricas 59/63/64/60) o se prioriza un subconjunto?
+> 5. **Notificaciones:** ¿Se requiere envío de email/SMS de confirmación de turno?
+
+> [!WARNING]
+> El SP `TUR2_TurnosGEN` usa `SET DATEFIRST 1` (lunes como día 1). Toda la lógica de calendario del backend **debe respetar este estándar** o se producirán errores silenciosos en los filtros de día de semana.
+
+---
+
+## Descripción del Sistema
+
+El sistema reemplaza los stored procedures `TUR2_TurnosGEN` y `TUR2_ABM_Turnos` con una API REST moderna. Expone:
+
+- **Grilla de disponibilidad** en tiempo real (equivalente a `TUR2_TurnosGEN`)
+- **Alta, Baja y Modificación** de turnos con todas las reglas de negocio (equivalente a `TUR2_ABM_Turnos`)
+- **Panel de consulta** para agentes internos
+- **Frontend React** para ciudadanos (externo) y agentes (interno)
+
+---
+
+## Proposed Changes
+
+---
+
+### Base de Datos (SQL Server)
+
+#### [NEW] Esquema `TUR` — Tablas de Reservas (Módulos A y B)
+
+```mermaid
+erDiagram
+    TUR_Sistemas ||--o{ TUR_Sistemas_Lugares : ""
+    TUR_Sistemas_Lugares ||--o{ TUR_Tramites_Pasos : ""
+    TUR_Tramites_Pasos ||--o{ TUR_Horarios : ""
+    TUR_Tramites_Pasos ||--o{ TUR_Lugar_Tramite : ""
+    TUR_Lugares ||--o{ TUR_Sistemas_Lugares : ""
+    TUR_Lugares ||--o{ TUR_Fecha_Lugar_SinAtencion : ""
+    TUR_Lugares ||--o{ TUR_Puestos : ""
+    TUR_Pasos ||--o{ TUR_Tramites_Pasos : ""
+    TUR_Tramites ||--o{ TUR_Tramites_Pasos : ""
+    TUR_Turnos ||--o{ TUR_Pasos_Realizados : ""
+    TUR_Turnos_Resumen }|--|| TUR_Sistemas : ""
+    TUR_Feriados }o--o{ TUR_Sistemas : ""
+    TUR_Agentes_Pasos }o--|| TUR_Tramites_Pasos : ""
+    TUR_Puestos ||--o{ TUR_Puestos_Trabajo : ""
+    TUR_Puestos_Trabajo }o--|| TUR_Pasos_Realizados : ""
+    TUR_Atenciones }o--|| TUR_Pasos_Realizados : ""
+
+    TUR_Sistemas {
+        smallint CodSistema PK
+        string Descripcion
+        int DiasTurnos
+    }
+    TUR_Lugares {
+        smallint CodLugar PK
+        string DescLugar
+        char Vigencia
+    }
+    TUR_Pasos {
+        smallint CodPaso PK
+        string DescPaso
+    }
+    TUR_Tramites {
+        smallint CodTramite PK
+        string DescTramite
+    }
+    TUR_Sistemas_Lugares {
+        smallint CodSistema PK
+        smallint CodLugar PK
+        smallint CodPaso PK
+        int Duracion
+        int CantTramites
+    }
+    TUR_Tramites_Pasos {
+        smallint CodLugar PK
+        smallint CodSistema PK
+        smallint CodTramite PK
+        smallint NroPaso PK
+        smallint CodPaso
+        char Vigencia
+        char Publicacion
+        char PublicaINT
+        char PublicaEXT
+    }
+    TUR_Horarios {
+        int Id PK
+        smallint CodLugar
+        smallint CodSistema
+        smallint CodTramite
+        smallint NroPaso
+        int Dia
+        time HoraInicio
+        time HoraFin
+        int CantTramites
+        datetime FechaDesde
+        datetime FechaHasta
+        char Vigencia
+    }
+    TUR_Lugar_Tramite {
+        smallint CodLugar PK
+        smallint CodSistema PK
+        smallint CodTramite PK
+        char Vigencia
+        char DiasAtencion
+    }
+    TUR_Feriados {
+        date Fecha PK
+        string Descripcion
+    }
+    TUR_Fecha_Lugar_SinAtencion {
+        int Id PK
+        smallint Lugar
+        date Fecha
+        time Desde
+        time Hasta
+        string Motivo
+    }
+    TUR_Turnos {
+        int NroTurno PK
+        smallint CodLugar PK
+        smallint CodSistema PK
+        smallint CodTramite PK
+        smallint NroPaso PK
+        datetime FechaTurno PK
+        char CodDoc
+        int NroDoc
+        char Origen
+        char Tipo
+        string Observaciones
+        datetime FechaAlta
+    }
+    TUR_Pasos_Realizados {
+        int Id PK
+        int NroTurno
+        smallint CodLugar
+        smallint CodSistema
+        smallint CodTramite
+        smallint NroPaso
+        datetime FechaTurno
+        datetime HoraLlamado
+        datetime HoraPase
+        datetime HoraFin
+        char Aprobado
+        int CodPuesto
+        string CodAgente
+    }
+    TUR_Turnos_Resumen {
+        smallint CodLugar PK
+        smallint CodSistema PK
+        smallint NroPaso PK
+        datetime FechaTurno PK
+        char Tipo PK
+        int Cantidad
+        datetime FechaSinHora
+    }
+    TUR_Agentes_Pasos {
+        int Id PK
+        string CodAgente
+        smallint CodLugar
+        smallint CodSistema
+        smallint CodTramite
+        char Vigencia
+    }
+    TUR_Parametros {
+        int Id PK
+        smallint Sistema
+        smallint Lugar
+        string NombreParam
+        string Valor
+    }
+```
+
+> **Tablas heredadas compatibles** con la lógica original del SP. Todas en schema `dbo`, prefijo `TUR_`.
+> **Nota:** `TUR_Pasos_Realizados` se extiende con `CodPuesto` y `CodAgente` para trazabilidad de la atención presencial.
+
+#### [NEW] Esquema `TUR` — Tablas de Atención Presencial (Módulos C, D, E y F)
+
+Estas tablas modelan el **sistema de colas físico** extraído del `TurnosNuevo.dm2`.
+
+```mermaid
+erDiagram
+    TUR_Lugares ||--o{ TUR_Puestos : "tiene"
+    TUR_Puestos ||--o{ TUR_Puestos_Trabajo : "asignado a"
+    TUR_Agentes_Pasos }o--|| TUR_Puestos_Trabajo : "opera en"
+    TUR_Puestos_Trabajo ||--o{ TUR_Atenciones : "registra"
+    TUR_Turnos ||--o{ TUR_Atenciones : "origina"
+
+    TUR_Puestos {
+        int CodPuesto PK
+        smallint CodLugar FK
+        string Nombre
+        string Descripcion
+        char Estado
+        char Vigencia
+    }
+    TUR_Puestos_Trabajo {
+        int Id PK
+        int CodPuesto FK
+        string CodAgente
+        datetime FechaInicio
+        datetime FechaFin
+        char EstadoPuesto
+    }
+    TUR_Atenciones {
+        int Id PK
+        int NroTurno FK
+        int CodPuesto FK
+        string CodAgente
+        smallint CodLugar
+        smallint CodSistema
+        smallint CodTramite
+        smallint NroPaso
+        datetime FechaTurno
+        datetime HoraLlamado
+        datetime HoraInicio
+        datetime HoraFin
+        char EstadoAtencion
+        string Observaciones
+        int TiempoEsperaMin
+        int TiempoAtencionMin
+    }
+```
+
+**Estados de `TUR_Puestos_Trabajo.EstadoPuesto`:**
+
+| Valor | Significado |
+|-------|-------------|
+| `'L'` | Libre — sin agente asignado |
+| `'D'` | Disponible — agente logueado, esperando turno |
+| `'A'` | Atendiendo — box en llamado activo |
+| `'P'` | Pausa — agente en receso |
+| `'C'` | Cerrado — fuera de servicio |
+
+**Estados de `TUR_Atenciones.EstadoAtencion`:**
+
+| Valor | Significado |
+|-------|-------------|
+| `'E'` | En espera — turno llamado, ciudadano aún no llega |
+| `'A'` | Atendiendo — ciudadano en box |
+| `'F'` | Finalizado — atención completada |
+| `'N'` | No presentado — no se presentó al llamado |
+| `'D'` | Derivado — redirigido a otro box/trámite |
+
+#### [NEW] Tabla `LC_Resultados` (Exámenes — ya existente en el sistema legado)
+
+| Columna | Tipo | Descripción |
+|---------|------|-------------|
+| `CodDoc` | `char(5)` | Tipo documento |
+| `NroDoc` | `int` | Número documento |
+| `CodTramite` | `smallint` | Trámite del examen |
+| `Fecha` | `datetime` | Fecha del examen |
+| `Aprobado` | `char(1)` | `'S'` / `'N'` |
+
+#### [NEW] Tabla `POL_Personas` (Policía Local — fuera del scope v1, pero documentada)
+
+---
+
+### Backend — ASP.NET Core 8 Web API
+
+#### Arquitectura de alto nivel (sistema completo)
+
+```mermaid
+graph TB
+    subgraph "Clientes"
+        CIU["🌐 Ciudadano\n(Reserva Web)"] 
+        AGE["💻 Agente\n(Ventanilla/Box)"]
+        LCD["📺 Pantalla LCD\n(Display sala)"]
+        SUP["📊 Supervisor"]
+    end
+
+    subgraph "API Layer — ASP.NET Core 8"
+        MW[GlobalErrorMiddleware]
+        AUTH[AccountController]
+        DISP[DisponibilidadController]
+        TUR[TurnosController]
+        ATE[AtencionController]
+        BOX[BoxController]
+        COLA[ColaController]
+        ADM[ConfiguracionController]
+        HUB["🔁 ColaHub\n(SignalR)"]
+    end
+
+    subgraph "Service Layer"
+        DS[DisponibilidadService]
+        TS[TurnosService]
+        VS[ValidacionesService]
+        CS[CalendarioService]
+        AS[AtencionService]
+        BS[BoxService]
+        QS[ColaService]
+        SS[SupervisorService]
+    end
+
+    subgraph "Data Access"
+        REPO["RepositoryAsync&lt;T&gt;"]
+        CTX[ApplicationDbContext]
+    end
+
+    subgraph "Infrastructure"
+        SQL[(SQL Server)]
+        LDAP[LDAP / AD]
+    end
+
+    CIU --> DISP & TUR
+    AGE --> BOX & ATE & COLA
+    LCD --> HUB
+    SUP --> SUP
+    AUTH --> LDAP
+    DISP --> DS
+    TUR --> TS & VS
+    ATE --> AS
+    BOX --> BS
+    COLA --> QS
+    HUB --> QS
+    DS & TS & AS & BS & QS & SS --> REPO
+    REPO --> CTX --> SQL
+```
+
+#### Estructura de carpetas (basada en rsFoodtrucks)
+
+```
+rsLicencias/
+├── Controllers/
+│   ├── AccountController.cs          ← Login (LDAP → JWT)
+│   ├── DisponibilidadController.cs   ← GET grilla de turnos disponibles
+│   ├── TurnosController.cs           ← ABM de turnos (Módulos A y B)
+│   ├── AtencionController.cs         ← Llamar / Fin / No-presentado (Módulo D)
+│   ├── BoxController.cs              ← Estado del puesto del agente (Módulo D)
+│   ├── ColaController.cs             ← Estado de la cola en tiempo real (Módulo C)
+│   ├── SupervisorController.cs       ← KPIs y panel de control (Módulo F)
+│   ├── LugaresController.cs          ← CRUD sedes (Admin)
+│   ├── TramitesController.cs         ← CRUD trámites (Admin)
+│   ├── HorariosController.cs         ← CRUD horarios (Admin)
+│   ├── FeriadosController.cs         ← CRUD feriados (Admin)
+│   └── AgentesController.cs          ← CRUD habilitaciones agentes (Admin)
+│
+├── Hubs/
+│   └── ColaHub.cs                    ← SignalR Hub para notificaciones en tiempo real
+│
+├── Services/
+│   ├── DisponibilidadService/
+│   │   ├── IDisponibilidadService.cs
+│   │   └── DisponibilidadService.cs  ← Motor equivalente a TUR2_TurnosGEN
+│   ├── TurnosService/
+│   │   ├── ITurnosService.cs
+│   │   └── TurnosService.cs          ← Reglas de negocio ABM (TUR2_ABM_Turnos)
+│   ├── CalendarioService/
+│   │   ├── ICalendarioService.cs
+│   │   └── CalendarioService.cs      ← Cálculo de slots por día/hora
+│   ├── ValidacionesService/
+│   │   ├── IValidacionesService.cs
+│   │   └── ValidacionesService.cs    ← Reglas por trámite (turno único, desaprobaciones, etc.)
+│   ├── AtencionService/
+│   │   ├── IAtencionService.cs
+│   │   └── AtencionService.cs        ← Llamar siguiente, fin, derivar, no-presentado
+│   ├── BoxService/
+│   │   ├── IBoxService.cs
+│   │   └── BoxService.cs             ← Gestión de puestos (abrir/cerrar/pausar box)
+│   ├── ColaService/
+│   │   ├── IColaService.cs
+│   │   └── ColaService.cs            ← Estado de la cola + broadcast SignalR
+│   ├── SupervisorService/
+│   │   ├── ISupervisorService.cs
+│   │   └── SupervisorService.cs      ← KPIs: tiempo promedio, abandono, productividad
+│   └── ConfiguracionService/
+│       ├── IConfiguracionService.cs
+│       └── ConfiguracionService.cs
+│
+├── DataAccess/
+│   ├── Interfaces/
+│   │   └── IRepositoryAsync.cs       ← Idéntico a rsFoodtrucks
+│   └── Servicios/
+│       └── RepositoryAsync.cs        ← Idéntico a rsFoodtrucks
+│
+├── Models/
+│   ├── ApplicationDbContext.cs
+│   ├── Reservas/
+│   │   ├── TUR_Sistemas.cs
+│   │   ├── TUR_Lugares.cs
+│   │   ├── TUR_Tramites.cs
+│   │   ├── TUR_Pasos.cs
+│   │   ├── TUR_Horarios.cs
+│   │   ├── TUR_Turnos.cs
+│   │   ├── TUR_Pasos_Realizados.cs
+│   │   ├── TUR_Turnos_Resumen.cs
+│   │   ├── TUR_Feriados.cs
+│   │   ├── TUR_Sistemas_Lugares.cs
+│   │   ├── TUR_Tramites_Pasos.cs
+│   │   ├── TUR_Lugar_Tramite.cs
+│   │   ├── TUR_Agentes_Pasos.cs
+│   │   └── TUR_Parametros.cs
+│   ├── Atencion/
+│   │   ├── TUR_Puestos.cs            ← Boxes físicos
+│   │   ├── TUR_Puestos_Trabajo.cs    ← Sesión del agente en el box
+│   │   └── TUR_Atenciones.cs         ← Registro de cada atención
+│   └── Externos/
+│       └── LC_Resultados.cs
+│
+├── DTOs/
+│   ├── Disponibilidad/
+│   │   ├── DisponibilidadRequestDto.cs
+│   │   └── SlotDisponibleDto.cs
+│   ├── Turnos/
+│   │   ├── AltaTurnoDto.cs
+│   │   ├── BajaTurnoDto.cs
+│   │   ├── ModificacionTurnoDto.cs
+│   │   └── TurnoDetalleDto.cs
+│   ├── Atencion/
+│   │   ├── LlamarSiguienteDto.cs     ← Request del agente para llamar
+│   │   ├── TurnoLlamadoDto.cs        ← Response con datos del ciudadano
+│   │   ├── FinAtencionDto.cs         ← Cierre de atención con resultado
+│   │   ├── DerivacionDto.cs          ← Redirigir a otro puesto/trámite
+│   │   └── EstadoBoxDto.cs           ← Estado actual del puesto
+│   ├── Cola/
+│   │   ├── EstadoColaDto.cs          ← Snapshot de la cola (para LCD y agentes)
+│   │   ├── TurnoEnEsperaDto.cs       ← Item de la cola de espera
+│   │   └── LlamadoPublicoDto.cs      ← Evento para pantalla LCD (NroTurno + Box)
+│   ├── Supervisor/
+│   │   ├── KpiBoxDto.cs              ← Tiempo promedio, cantidad atendidos por box
+│   │   └── ResumenDiarioDto.cs       ← Dashboard del supervisor
+│   ├── Configuracion/
+│   │   ├── LugarDto.cs
+│   │   ├── TramiteDto.cs
+│   │   ├── HorarioDto.cs
+│   │   ├── FeriadoDto.cs
+│   │   └── PuestoDto.cs              ← ABM de boxes
+│   └── Auth/
+│       └── LoginDto.cs
+│
+├── Mapping/
+│   └── AutoMapperProfiles/
+│       ├── TurnosProfile.cs
+│       ├── AtencionProfile.cs
+│       └── ConfiguracionProfile.cs
+│
+├── Exceptions/              ← Mismo patrón de rsFoodtrucks
+│   ├── BadRequestException.cs
+│   ├── NotFoundException.cs
+│   └── UnauthorizedAccessException.cs
+│
+├── Utility/
+│   ├── GlobalErrorHandlingMiddleware.cs
+│   ├── LdapManager.cs               ← Reutilizable de rsFoodtrucks
+│   └── CalendarioHelper.cs          ← DATEFIRST=1, IsHoliday, etc.
+│
+├── Models/Common/
+│   ├── ServiceResponse.cs           ← Idéntico a rsFoodtrucks
+│   ├── PagedResponse.cs
+│   └── QueryParams.cs
+│
+├── Startup.cs / Program.cs
+└── appsettings.json
+```
+
+---
+
+#### [NEW] `DisponibilidadService.cs` — Núcleo del sistema
+
+Este servicio **reimplementa la lógica de `TUR2_TurnosGEN`** en C#. Es el componente más crítico.
+
+```mermaid
+flowchart TD
+    A["GetSlotsDisponibles(request)"] --> B["ValidarYCalcularFechas()"]
+    B --> C{"Sistema 6 - Policía?\n(fuera de scope v1)"}
+    C -->|No| D["CalcularFechaFinal()\nvía TUR_Sistemas.DiasTurnos"]
+    D --> E{FechaInicio > FechaFinal?}
+    E -->|Sí| ERR["throw BadRequestException\n'Licencia aún vigente'"]
+    E -->|No| F["GenerarPlantillaHorarios()\n#TmpDiaTurno equivalente"]
+    F --> G["ExpandirAFechasConcretas()\n#TmpCalendario equivalente"]
+    G --> H["CargarDemandaReal()\n#TUR_Turnos_Resumen_PorHora"]
+    G --> I["CargarOfertaMaxima()\n#TUR_Turnos_Oferta_PorHora"]
+    H --> J["FiltrarSlotsSaturados()\nDELETE equivalente + regla tramite 44"]
+    I --> J
+    J --> K{"@Usuario != null?"}
+    K -->|Sí| L["FiltrarPorAgente()\nTUR_Agentes_Pasos"]
+    K -->|No| M["RetornarTop100Slots()"]
+    L --> M
+```
+
+**Métodos internos clave:**
+
+| Método | Equivalente SP | Descripción |
+|--------|---------------|-------------|
+| `GenerarPlantillaHorarios()` | `#TmpDiaTurno` | Itera desde `HoraInicio` sumando `Duracion` min hasta `HoraFin` |
+| `ExpandirAFechasConcretas()` | `#TmpCalendario` | Cruza fechas × horarios filtrando feriados, cierres, días pares/impares |
+| `CargarDemandaReal()` | `#TUR_Turnos_Resumen_PorHora` | Agrupa `TUR_Turnos_Resumen` por hora sin minutos |
+| `CargarOfertaMaxima()` | `#TUR_Turnos_Oferta_PorHora` | Agrupa la grilla por hora sin minutos |
+| `FiltrarSlotsSaturados()` | `DELETE #TmpCalendario` | Aplica regla hora + día + excepción tramite 44 |
+| `EsDiaAtencion()` | `DiasAtencion P/I/T` | Pares / Impares / Todos |
+
+---
+
+#### [NEW] `TurnosService.cs` — Reglas de negocio ABM
+
+Implementa `TUR2_ABM_Turnos`. Tiene tres entrypoints:
+
+```csharp
+Task<TurnoDetalleDto> AltaTurnoAsync(AltaTurnoDto dto);   // @AltaModi = 0
+Task BajaTurnoAsync(BajaTurnoDto dto);                     // @AltaModi = 1
+Task ModificarTurnoAsync(ModificacionTurnoDto dto);        // @AltaModi = 2
+```
+
+##### Alta — Flujo de validaciones ordenadas
+
+```mermaid
+flowchart TD
+    A[AltaTurno] --> B{"Tipo = 'T'?\nTurno normal"}
+    B -->|Sí| C[Verificar disponibilidad\nvía DisponibilidadService]
+    C -->|No disponible| E1["BadRequestException\n'Turno ya no disponible'"]
+    C -->|OK| D
+    B -->|No| D
+
+    D --> F{Sistema = 1\nLicencias}
+    F --> G["CargarTurnosVigentes()\n#TmpReservas"]
+    G --> H[ValidarTurnoUnicoGeneral]
+    H -->|Falla| E2["BadRequestException\n'Ya posee un turno vigente'"]
+    H -->|OK| I[ValidarDesaprobaciones\n3x en 1 año - tramites 38/39/46]
+    I -->|Bloqueado| E3["BadRequestException\n'Debe esperar hasta [fecha]'"]
+    I -->|OK| J[ValidarPrerrequisitoClasesTeo\nsolo si tramite 17 o 66]
+    J -->|Falta clase| E4["BadRequestException\n'Debe asistir a clases teóricas'"]
+    J -->|OK| K[CalcularNroTurno]
+    K --> L[InsertTurno + InsertPasoRealizado\n+ UpdateResumen]
+    L --> M[RetornarTurnoDetalle]
+```
+
+##### Reglas de turno único — Lista de excepciones (trámites coexistentes)
+
+| `CodTramite` | Descripción | Puede coexistir con otro turno |
+|---|---|---|
+| `2` | Original | ✅ Sí |
+| `9`, `18`, `40` | Internos | ✅ Sí |
+| `59` | Teórico SV Virtual | ✅ Sí |
+| `60` | Teórico Leg Virtual | ✅ Sí |
+| `63` | Teórico SV Presencial | ✅ Sí |
+| `64` | Teórico Leg Presencial | ✅ Sí |
+| Todos los demás | — | ❌ No (turno único) |
+
+##### Baja — Reglas de cancelación
+
+- Parámetro `MINHSCANCELTUR` leído de `TUR_Parametros` (default: **480 min**)
+- Condición: `HoraLlamado IS NULL` AND `DATEDIFF(min, now, FechaTurno) > minHs`
+
+##### Numeración de turno (esquema post-2012)
+
+```
+NroTurno = HHMM * 100 + correlativo dentro de ese horario
+Ejemplo: 07:33 → 073301, 073302, ...
+```
+
+---
+
+#### [NEW] `ValidacionesService.cs` — Centraliza las reglas de negocio
+
+| Método | Descripción |
+|--------|-------------|
+| `TieneReservaVigenteAsync(codDoc, nroDoc, codSistema)` | Verifica turno vigente |
+| `EsTramiteExcepcion(codTramite)` | Evalúa si el trámite puede coexistir |
+| `VerificarDesaprobacionesAsync(codDoc, nroDoc, codTramite)` | Bloqueo por 3 desaprobaciones |
+| `VerificarPrerrequisitoClasesAsync(codDoc, nroDoc)` | Asistencia a clases teóricas |
+
+---
+
+#### [NEW] API REST — Endpoints
+
+##### `DisponibilidadController` — `/api/disponibilidad`
+
+| Método | Ruta | Auth | Descripción |
+|--------|------|------|-------------|
+| `GET` | `/api/disponibilidad` | Público | Retorna slots disponibles |
+
+**Query params:** `codLugar`, `codSistema=1`, `codTramite`, `nroPaso`, `fechaInicio`, `fechaFinal`, `origen` (`E`/`I`), `codDoc`, `nroDoc`, `usuario`
+
+**Response:** `ServiceResponse<List<SlotDisponibleDto>>`
+
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "personas": 3,
+      "codLugar": 1,
+      "codSistema": 1,
+      "codTramite": 2,
+      "nroPaso": 1,
+      "sinForma": "2026-05-10T07:33:00",
+      "fecha": "10 May 2026 07:33",
+      "dia": "Dom",
+      "descPaso": "Inicio",
+      "descLugar": "El Gaucho"
+    }
+  ]
+}
+```
+
+##### `TurnosController` — `/api/turnos`
+
+| Método | Ruta | Auth | Descripción |
+|--------|------|------|-------------|
+| `POST` | `/api/turnos` | Público / JWT | Alta de turno |
+| `DELETE` | `/api/turnos/{id}` | JWT | Baja de turno |
+| `PUT` | `/api/turnos/{id}` | JWT | Modificar documento |
+| `GET` | `/api/turnos/ciudadano` | Público | Mis turnos (por doc) |
+| `GET` | `/api/turnos/{id}` | JWT (Agente) | Detalle de turno |
+
+##### `ConfiguracionController` — `/api/config/**` (Admin Only)
+
+| Método | Ruta | Descripción |
+|--------|------|-------------|
+| `GET/POST/PUT/DELETE` | `/api/config/lugares` | ABM Sedes |
+| `GET/POST/PUT/DELETE` | `/api/config/tramites` | ABM Trámites |
+| `GET/POST/PUT/DELETE` | `/api/config/horarios` | ABM Franjas horarias |
+| `GET/POST/PUT/DELETE` | `/api/config/feriados` | ABM Feriados |
+| `GET/POST/PUT/DELETE` | `/api/config/cierres` | ABM Cierres temporarios |
+| `GET/POST/PUT/DELETE` | `/api/config/agentes` | Habilitaciones de agentes |
+
+---
+
+##### `AtencionController` — `/api/atencion` (Módulo D — Box agente)
+
+| Método | Ruta | Auth | Descripción |
+|--------|------|------|-------------|
+| `POST` | `/api/atencion/llamar` | JWT (Agente) | Llamar siguiente turno de la cola |
+| `POST` | `/api/atencion/reintentar/{id}` | JWT (Agente) | Llamar nuevamente al mismo turno |
+| `POST` | `/api/atencion/iniciar/{id}` | JWT (Agente) | Confirmar que el ciudadano llegó al box |
+| `POST` | `/api/atencion/finalizar/{id}` | JWT (Agente) | Cerrar atención con resultado |
+| `POST` | `/api/atencion/nopresentado/{id}` | JWT (Agente) | Marcar como ausente |
+| `POST` | `/api/atencion/derivar/{id}` | JWT (Agente) | Redirigir a otro box / trámite |
+| `GET` | `/api/atencion/actual` | JWT (Agente) | Turno actualmente en atención de mi box |
+
+##### `BoxController` — `/api/box` (Módulo D — Estado del puesto)
+
+| Método | Ruta | Auth | Descripción |
+|--------|------|------|-------------|
+| `POST` | `/api/box/abrir` | JWT (Agente) | Registrar inicio de sesión en el box |
+| `POST` | `/api/box/cerrar` | JWT (Agente) | Cerrar el box al final del turno |
+| `POST` | `/api/box/pausar` | JWT (Agente) | Pausar temporalmente la cola |
+| `POST` | `/api/box/retomar` | JWT (Agente) | Retomar después de pausa |
+| `GET` | `/api/box/estado` | JWT (Agente) | Estado actual del puesto |
+| `GET` | `/api/box/todos` | JWT (Supervisor) | Estado de todos los puestos del lugar |
+
+##### `ColaController` — `/api/cola` (Módulo C — Cola pública)
+
+| Método | Ruta | Auth | Descripción |
+|--------|------|------|-------------|
+| `GET` | `/api/cola/espera/{codLugar}` | Público | Listado de turnos en espera por lugar |
+| `GET` | `/api/cola/ultimo-llamado/{codLugar}` | Público | Último turno llamado (para pantalla LCD) |
+| `GET` | `/api/cola/posicion/{nroTurno}` | Público | Posición estimada en la cola para el ciudadano |
+
+##### `SupervisorController` — `/api/supervisor` (Módulo F)
+
+| Método | Ruta | Auth | Descripción |
+|--------|------|------|-------------|
+| `GET` | `/api/supervisor/kpi/{codLugar}` | JWT (Supervisor) | KPIs del día: tiempos, atendidos, abandonados |
+| `GET` | `/api/supervisor/boxes/{codLugar}` | JWT (Supervisor) | Estado en tiempo real de todos los boxes |
+| `GET` | `/api/supervisor/cola/{codLugar}` | JWT (Supervisor) | Cola completa con tiempos de espera estimados |
+| `GET` | `/api/supervisor/productividad` | JWT (Admin) | Reporte de productividad por agente/box |
+
+---
+
+#### [NEW] `ColaHub.cs` — SignalR para actualizaciones en tiempo real
+
+El hub es el componente que **elimina la necesidad de polling** desde los clientes. Permite que la pantalla LCD y el supervisor reciban actualizaciones al instante cuando el estado de la cola cambia.
+
+```csharp
+public class ColaHub : Hub
+{
+    // Grupos de conexión:
+    // "cola-{codLugar}" → todos los interesados en la cola de un lugar
+    // "box-{codPuesto}" → agente específico del box
+    // "supervisor-{codLugar}" → supervisores del lugar
+    
+    public async Task UnirseACola(int codLugar)  // LCD + ciudadanos
+    public async Task UnirseABox(int codPuesto)  // Agente de box
+    public async Task UnirseASupervisor(int codLugar) // Supervisor
+}
+```
+
+**Eventos emitidos por `ColaService` vía SignalR:**
+
+| Evento | Payload | Receptores |
+|--------|---------|------------|
+| `TurnoLlamado` | `{ nroTurno, descBox, codTramite, descTramite }` | LCD + todos en sala |
+| `EstadoColaActualizado` | `{ cantEnEspera, tiempoPromedioMin }` | Supervisor |
+| `EstadoBoxCambiado` | `{ codPuesto, estado, codAgente }` | Supervisor |
+| `TurnoFinalizadoEnBox` | `{ id, tiempoAtencionMin }` | Supervisor |
+
+```mermaid
+sequenceDiagram
+    participant Agente
+    participant AtencionController
+    participant AtencionService
+    participant ColaService
+    participant ColaHub
+    participant LCD as Pantalla LCD
+    participant SUP as Supervisor
+
+    Agente->>AtencionController: POST /api/atencion/llamar
+    AtencionController->>AtencionService: LlamarSiguienteAsync(boxDto)
+    AtencionService->>ColaService: ObtenerSiguienteEnCola(codLugar, codSistema)
+    ColaService-->>AtencionService: TurnoEnEsperaDto
+    AtencionService->>AtencionService: UpdateTUR_Atenciones(estado=A)
+    AtencionService->>ColaService: BroadcastLlamado(turnoLlamado)
+    ColaService->>ColaHub: Clients.Group("cola-{codLugar}").SendAsync("TurnoLlamado", dto)
+    ColaHub-->>LCD: TurnoLlamado { nroTurno, descBox }
+    ColaHub-->>SUP: EstadoColaActualizado { ... }
+    AtencionService-->>AtencionController: TurnoLlamadoDto
+    AtencionController-->>Agente: 200 OK { ciudadano, tramite, horaTurno }
+```
+
+---
+
+#### [NEW] Autenticación y Autorización (igual que rsFoodtrucks)
+
+```mermaid
+sequenceDiagram
+    participant Ciudadano
+    participant Agente
+    participant API
+    participant LDAP
+
+    Ciudadano->>API: GET /disponibilidad (sin token)
+    Ciudadano->>API: POST /turnos (sin token, solo DNI)
+    Agente->>API: POST /account/login {usuario, pass}
+    API->>LDAP: Bind
+    LDAP-->>API: OK
+    API-->>Agente: JWT (Role=Agente o Admin)
+    Agente->>API: endpoints con Bearer JWT
+```
+
+**Roles:**
+- **`Ciudadano`** (anónimo): Puede consultar disponibilidad, alta/baja de SUS turnos, consultar posición en cola y ver pantalla LCD
+- **`Agente`**: Todo lo anterior + ventanilla interna + acciones de box (llamar, finalizar, derivar)
+- **`Supervisor`**: Todo lo de Agente + dashboard de KPIs y estado global de boxes y cola
+- **`Admin`**: Todo + ABM de configuración
+
+---
+
+### Frontend — React 18
+
+#### Estructura de carpetas
+
+```
+client/
+├── public/
+├── src/
+│   ├── api/
+│   │   ├── disponibilidadApi.js    ← /api/disponibilidad
+│   │   ├── turnosApi.js            ← /api/turnos
+│   │   ├── atencionApi.js          ← /api/atencion + /api/box
+│   │   ├── colaApi.js              ← /api/cola
+│   │   ├── supervisorApi.js        ← /api/supervisor
+│   │   └── authApi.js              ← login / token
+│   │
+│   ├── signalr/
+│   │   └── colaConnection.js       ← Singleton del HubConnection (SignalR client)
+│   │
+│   ├── components/
+│   │   ├── common/
+│   │   │   ├── Spinner.jsx
+│   │   │   ├── Alert.jsx
+│   │   │   └── Modal.jsx
+│   │   ├── grilla/
+│   │   │   ├── GrillaDisponibilidad.jsx
+│   │   │   ├── SlotCard.jsx
+│   │   │   └── FiltrosTramite.jsx
+│   │   ├── turnos/
+│   │   │   ├── ConfirmacionTurno.jsx
+│   │   │   ├── MisTurnos.jsx
+│   │   │   └── CancelacionTurno.jsx
+│   │   ├── atencion/
+│   │   │   ├── PanelBox.jsx           ← Panel principal del agente en box
+│   │   │   ├── TarjetaCiudadano.jsx   ← Datos del turno llamado (nombre, trámite, hora)
+│   │   │   ├── BotonesAccion.jsx      ← Llamar / Iniciar / Finalizar / Derivar / No presentado
+│   │   │   ├── ModalDerivacion.jsx    ← Selector de destino al derivar
+│   │   │   └── EstadoPuesto.jsx       ← Indicador visual del estado del box
+│   │   ├── cola/
+│   │   │   ├── ListaEspera.jsx        ← Tabla de turnos en espera (supervisor/agente)
+│   │   │   └── PosicionCola.jsx       ← Card que muestra posición al ciudadano
+│   │   ├── lcd/
+│   │   │   └── LlamadoCard.jsx        ← Componente grande para pantalla LCD
+│   │   ├── supervisor/
+│   │   │   ├── GridBoxes.jsx          ← Grid con estado de todos los puestos
+│   │   │   ├── KpiCards.jsx           ← Cards con métricas clave
+│   │   │   └── TablaProductividad.jsx ← Tabla de agentes y estadísticas
+│   │   └── admin/
+│   │       ├── ABMHorarios.jsx
+│   │       ├── ABMFeriados.jsx
+│   │       ├── ABMCierres.jsx
+│   │       └── ABMPuestos.jsx         ← ABM de boxes físicos
+│   │
+│   ├── pages/
+│   │   ├── ciudadano/
+│   │   │   ├── HomePage.jsx           ← Landing: elegir trámite
+│   │   │   ├── CalendarioPage.jsx     ← Grilla de disponibilidad
+│   │   │   ├── DatosPersonalesPage.jsx
+│   │   │   ├── ComprobantePage.jsx    ← QR / PDF del turno
+│   │   │   └── MisTurnosPage.jsx      ← Consulta por DNI + posición en cola
+│   │   ├── agente/
+│   │   │   ├── LoginPage.jsx
+│   │   │   ├── BoxPage.jsx            ← 🎯 Vista principal del box del agente
+│   │   │   └── VentanillaPage.jsx     ← Alta manual de turno desde mostrador
+│   │   ├── lcd/
+│   │   │   └── PantallaLCDPage.jsx    ← 📺 Fullscreen para la pantalla pública
+│   │   └── supervisor/
+│   │       └── DashboardPage.jsx      ← 📊 Panel de supervisión
+│   │
+│   ├── context/
+│   │   ├── AuthContext.jsx
+│   │   ├── TurnoContext.jsx
+│   │   └── ColaContext.jsx            ← Estado SignalR de la cola (compartido)
+│   │
+│   ├── hooks/
+│   │   ├── useDisponibilidad.js
+│   │   ├── useTurno.js
+│   │   ├── useCola.js                 ← Suscripción a ColaHub vía SignalR
+│   │   └── useBox.js                  ← Estado del box del agente activo
+│   │
+│   ├── utils/
+│   │   └── dateUtils.js
+│   │
+│   ├── App.jsx
+│   ├── router.jsx
+│   └── main.jsx
+│
+├── package.json
+└── vite.config.js
+```
+
+#### Flujo de usuario (ciudadano — Reserva Web)
+
+```mermaid
+flowchart LR
+    H[HomePage\nElegir trámite] --> C[CalendarioPage\nGrilla de slots]
+    C --> D[DatosPersonalesPage\nIngresar DNI]
+    D --> V{Validación backend}
+    V -->|Error| D
+    V -->|OK| P[ComprobantePage\nNro de turno + PDF]
+    P --> M[MisTurnosPage\nVer posición en cola el día del turno]
+```
+
+#### Flujo del agente en box (Módulo D — Atención Presencial)
+
+```mermaid
+flowchart TD
+    LOGIN[Login LDAP] --> SELBOX[Seleccionar Box]
+    SELBOX --> ABRIRBOX[POST /api/box/abrir\nBox queda Disponible]
+    ABRIRBOX --> ESPERA[BoxPage en espera]
+    ESPERA --> LLAMAR[Click Llamar Siguiente]
+    LLAMAR --> API[POST /api/atencion/llamar]
+    API --> SIGNAL[SignalR → LCD recibe TurnoLlamado]
+    API --> TARJETA[Mostrar TarjetaCiudadano]
+    TARJETA --> DEC{¿Ciudadano llega?}
+    DEC -->|Sí| INICIAR[POST /api/atencion/iniciar]
+    DEC -->|No| AUSENTE[POST /api/atencion/nopresentado]
+    INICIAR --> ATIENDE[Atendiendo...]
+    ATIENDE --> FIN{Resultado}
+    FIN -->|Completado| FINALIZAR[POST /api/atencion/finalizar]
+    FIN -->|Derivar| DERIVAR[POST /api/atencion/derivar → otro box]
+    FINALIZAR --> ESPERA
+    DERIVAR --> ESPERA
+    AUSENTE --> ESPERA
+```
+
+#### Pantalla LCD — `PantallaLCDPage` (Módulo E)
+
+Vista **fullscreen** pensada para TV/monitor en la sala de espera. Solo recibe eventos SignalR.
+
+```mermaid
+flowchart LR
+    CONNECT[Conectar a ColaHub\ngrupo cola-{codLugar}] --> LISTEN[Escuchar TurnoLlamado]
+    LISTEN --> DISPLAY[Mostrar grande:\nNro Turno + Box]
+    DISPLAY --> AUDIO[Reproducir audio\n'Turno X00 al Box N']
+    AUDIO --> FADE[Fade out después de 30s]
+    FADE --> LISTEN
+```
+
+**Estructura visual de la pantalla LCD:**
+
+```
+┌─────────────────────────────────────────────────────┐
+│  LICENCIAS DE CONDUCIR — EL GAUCHO                  │
+│                                                     │
+│    ┌─────────────────┐   ┌──────────────────────┐  │
+│    │  TURNO LLAMADO  │   │   ÚLTIMOS LLAMADOS   │  │
+│    │                 │   │  07:33·01  →  Box 3  │  │
+│    │   07:51·01      │   │  08:00·02  →  Box 1  │  │
+│    │                 │   │  08:15·01  →  Box 2  │  │
+│    │   ➜  BOX 4      │   └──────────────────────┘  │
+│    └─────────────────┘                              │
+│                        En espera: 12 turnos         │
+└─────────────────────────────────────────────────────┘
+```
+
+#### Dashboard Supervisor — `DashboardPage` (Módulo F)
+
+```mermaid
+flowchart LR
+    CONNECT2[Conectar a ColaHub\ngrupo supervisor-{lugar}] --> KPI[KpiCards\nTiempo prom / Atendidos / Abandono]
+    CONNECT2 --> GRID[GridBoxes\nEstado en tiempo real]
+    CONNECT2 --> COLA2[ListaEspera\nTurnos pendientes]
+    GRID -->|Click box| DETAIL[Detalle del agente + histórico del día]
+```
+
+---
+
+### DI Registration (Program.cs / Startup.cs)
+
+```csharp
+// Servicios de dominio — Reservas
+builder.Services.AddScoped<IDisponibilidadService, DisponibilidadService>();
+builder.Services.AddScoped<ITurnosService, TurnosService>();
+builder.Services.AddScoped<IValidacionesService, ValidacionesService>();
+builder.Services.AddScoped<ICalendarioService, CalendarioService>();
+builder.Services.AddScoped<IConfiguracionService, ConfiguracionService>();
+
+// Servicios de dominio — Atención Presencial
+builder.Services.AddScoped<IAtencionService, AtencionService>();
+builder.Services.AddScoped<IBoxService, BoxService>();
+builder.Services.AddScoped<IColaService, ColaService>();
+builder.Services.AddScoped<ISupervisorService, SupervisorService>();
+
+// Repositorio genérico (idéntico a rsFoodtrucks, port a SQL Server)
+builder.Services.AddScoped(typeof(IRepositoryAsync<>), typeof(RepositoryAsync<>));
+
+// SignalR
+builder.Services.AddSignalR();
+app.MapHub<ColaHub>("/hubs/cola");
+
+// Infraestructura
+builder.Services.AddDbContext<ApplicationDbContext>(opts =>
+    opts.UseSqlServer(connStr).UseLazyLoadingProxies());
+builder.Services.AddAutoMapper(typeof(TurnosProfile), typeof(AtencionProfile));
+builder.Services.AddSingleton<LdapManager>();
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)...
+```
+
+---
+
+## Diferencias vs. arquitectura rsFoodtrucks
+
+| Aspecto | rsFoodtrucks | rsLicencias |
+|---------|-------------|-------------|
+| Framework | .NET Core 3.1 | **.NET 8** |
+| Base de datos | PostgreSQL (Npgsql) | **SQL Server (EF Core SqlServer)** |
+| ORM | EF Core 3.1 | **EF Core 8** |
+| Imágenes | byte[] en BD | **N/A** |
+| Serialización | Newtonsoft.Json | **System.Text.Json** |
+| Auth ciudadano | N/A | **DNI como identidad pública** |
+| Auth interno | LDAP + JWT | **LDAP + JWT (reutilizado)** |
+| Tiempo real | N/A | **SignalR (WebSocket)** |
+| Dominio | Food trucks | **Turno de Licencias + Atención Presencial** |
+| Lógica de negocio | CRUD simple | **Motor disponibilidad + 6 validaciones + Sistema de colas** |
+| Módulos frontend | 1 SPA simple | **4 vistas especializadas (ciudadano, box, LCD, supervisor)** |
+
+---
+
+## Open Questions
+
+> [!IMPORTANT]
+> **Antes de iniciar Fase 2 (servicios de dominio):**
+> 1. ¿Se mantiene la tabla `TUR_Turnos_Resumen` como pre-agregado (para performance) o se recalcula on-demand desde `TUR_Turnos`?
+> 2. ¿El campo `Tipo` en turno puede ser `'S'` (sobreturno) desde el frontend ciudadano, o solo desde interfaz interna?
+
+> [!WARNING]
+> La regla de **días alternos** (`DiasAtencion = 'P'/'I'`) depende del número de día del mes (no del día de la semana). Verificar si hay sedes de Licencias que lo usen antes de priorizar esa funcionalidad.
+
+---
+
+## Verification Plan
+
+### Automated Tests
+
+- **Unit tests** (xUnit):
+  - `CalendarioService`: Generar plantilla de horarios con distintas duraciones
+  - `DisponibilidadService`: Slots saturados no aparecen en resultado
+  - `ValidacionesService`: Regla 3 desaprobaciones, prerrequisito clases teóricas, turno único
+
+- **Integration tests**:
+  - POST `/api/turnos` → Concurrencia: dos requests simultáneos para el mismo slot → solo uno debe tener éxito
+  - GET `/api/disponibilidad` → Slot eliminado del resultado cuando cupo por hora es 0
+
+- **End-to-end** (Playwright/Cypress):
+  - Flujo completo ciudadano: Seleccionar trámite → ver grilla → confirmar turno → ver comprobante
+
+### Manual Verification
+
+- Comparar output de `TUR2_TurnosGEN` (SP legado) vs. `GET /api/disponibilidad` para el mismo set de parámetros → resultado debe ser idéntico
+- Verificar que `SET DATEFIRST 1` se respeta en la lógica C# para `DayOfWeek` (en .NET, `DayOfWeek.Monday = 1`, consistente)
+
+---
+
+## Plan de Fases
+
+```mermaid
+gantt
+    title Roadmap rsLicencias — Sistema Integral
+    dateFormat  YYYY-MM-DD
+    section Backend Core
+    Infraestructura & BD       :f1, 2026-05-01, 14d
+    Motor Disponibilidad        :f2, after f1, 21d
+    ABM Turnos                  :f3, after f2, 21d
+    Configuración & Admin       :f4, after f3, 14d
+    section Atención Presencial
+    SignalR + Cola Service      :f5b, after f3, 10d
+    Box + Atención Service      :f5c, after f5b, 14d
+    Supervisor Service          :f5d, after f5c, 7d
+    section Frontend
+    Ciudadano + Comprobante     :f5, after f4, 14d
+    Box & LCD & Supervisor      :f6, after f5b, 21d
+    section QA
+    QA & Deploy                 :f7, after f6, 7d
+```
+
+### Fase 1 — Infraestructura y modelo de datos *(~2 semanas)*
+- [ ] Crear proyecto `rsLicencias` (.NET 8 Web API)
+- [ ] Configurar EF Core 8 + SQL Server
+- [ ] Definir entidades completas (Reservas + Atención) y `ApplicationDbContext`
+- [ ] Aplicar migraciones (schema vacío o desde BD legada)
+- [ ] Implementar `RepositoryAsync<T>` (port de rsFoodtrucks)
+- [ ] Configurar `GlobalErrorHandlingMiddleware`
+- [ ] Configurar JWT + LDAP (reutilizar `LdapManager`)
+- [ ] `AccountController` + Login con roles (Ciudadano/Agente/Supervisor/Admin)
+
+### Fase 2 — Motor de disponibilidad *(~3 semanas)*
+- [ ] `CalendarioHelper.cs` (iteración de horarios, DATEFIRST=1)
+- [ ] `DisponibilidadService` completo (pipeline de 4 pasos)
+- [ ] `DisponibilidadController` con GET principal
+- [ ] Unit tests de disponibilidad
+- [ ] Validación comparativa vs. SP legado (`TUR2_TurnosGEN`)
+
+### Fase 3 — ABM de turnos *(~3 semanas)*
+- [ ] `ValidacionesService` (todas las reglas de Sistema 1 - Licencias)
+- [ ] `TurnosService.AltaTurnoAsync` (con concurrencia optimista)
+- [ ] `TurnosService.BajaTurnoAsync` (con `MINHSCANCELTUR`)
+- [ ] `TurnosService.ModificarTurnoAsync`
+- [ ] `TurnosController` completo
+- [ ] Integration tests alta/baja simultánea
+
+### Fase 4 — Configuración y Admin *(~2 semanas)*
+- [ ] `ConfiguracionService` + controladores
+- [ ] ABM Horarios, Feriados, Cierres, Agentes (Admin)
+- [ ] ABM Lugares, Trámites, Sistemas
+- [ ] ABM Puestos (boxes físicos por sede)
+
+### Fase 5A — Frontend ciudadano *(~2 semanas)*
+- [ ] Setup Vite + React Router v6
+- [ ] `AuthContext` + Login page
+- [ ] `GrillaDisponibilidad` (calendar/tabla de slots)
+- [ ] Flujo de reserva (3 pasos: trámite → slot → datos → comprobante)
+- [ ] `MisTurnos` (cancelación por ciudadano + posición en cola)
+- [ ] Tests E2E reserva
+
+### Fase 5B — Backend Colas y Llamadores *(~3 semanas)*
+- [ ] `ColaService` + `ColaHub` (SignalR)
+- [ ] `BoxService` (abrir/cerrar/pausar puesto)
+- [ ] `AtencionService` (llamar, iniciar, finalizar, derivar, no-presentado)
+- [ ] `SupervisorService` (KPIs, estado de sala)
+- [ ] `AtencionController`, `BoxController`, `ColaController`, `SupervisorController`
+- [ ] Integration tests de flujo de atención
+- [ ] Tests concurrencia (múltiples boxes llamando simultáneamente)
+
+### Fase 5C — Frontend Atención Presencial *(~3 semanas)*
+- [ ] `BoxPage` — vista del agente en puesto (llamar, atender, finalizar)
+- [ ] `PantallaLCDPage` — display fullscreen con SignalR (sin polling)
+- [ ] `DashboardPage` — supervisor: grid boxes + KPIs + cola en tiempo real
+- [ ] `VentanillaPage` — alta manual de turno desde mostrador (sobreturno)
+- [ ] Tests E2E flujo completo: reserva web → presentación → llamado → atención → finalización
+
+### Fase 6 — QA, Performance y Deploy *(~1-2 semanas)*
+- [ ] Comparación exhaustiva vs SPs legados
+- [ ] Load test: 50 boxes simultáneos + 200 conexiones SignalR
+- [ ] Docker Compose (API + React + SQL Server + nginx para LCD)
+- [ ] Documentación Swagger/OpenAPI
+- [ ] Script de migración de datos desde sistema legado

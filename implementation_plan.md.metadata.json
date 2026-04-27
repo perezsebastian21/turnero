@@ -1,0 +1,7 @@
+{
+  "artifactType": "ARTIFACT_TYPE_IMPLEMENTATION_PLAN",
+  "summary": "Plan de implementación ampliado para el sistema INTEGRAL de turnos de Licencias de Conducir. Incorpora el módulo de Colas y Llamadores Presenciales (Figura en TurnosNuevo.dm2) además de Reserva Web. Stack: .NET 8, React 18, SQL Server, SignalR. Cubre: 6 módulos (Reserva Web, Ventanilla, Cola, Box, LCD, Supervisor), modelo de datos completo con tablas TUR_Puestos/TUR_Atenciones, arquitectura de 4 capas, SignalR Hub para tiempo real, 4 vistas React especializadas (ciudadano, agente-box, pantalla LCD, supervisor), y roadmap de 6 fases.",
+  "updatedAt": "2026-04-23T18:57:54.060018100Z",
+  "version": "1",
+  "requestFeedback": true
+}

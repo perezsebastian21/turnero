@@ -1,0 +1,37 @@
+<current_dom_explanation>
+This is a temporary snapshot of the current page's DOM structure. The DOM will change if you navigate to or interact with another page. Use a tool like browser_get_dom to capture and preserve the DOM in your trajectory if needed for later reference.
+</current_dom_explanation>
+<current_dom>
+[0] (712,31)<a aria-label='Gmail ' class='gb_4' href='https://mail.google.com/mail/&ogbl'>Gmail />
+[1] (777,31)<a aria-label='Buscar imágenes ' class='gb_4' href='https://www.google.com/imghp?hl=es&ogbl'>Imágenes />
+[2] (845,31)<a aria-label='Aplicaciones de Google' class='gb_C' href='https://www.google.com.ar/intl/es/about/products' role='button' />
+[3] (932,31)<a aria-label='Iniciar sesión' class='gb_A' href='https://accounts.google.com/ServiceLogin?hl=es&passive=true&continue=https://www.google.com/&ec=futura_exp_og_so_72776762_e'>Iniciar sesión />
+	Iniciar sesión
+[4] (158,435)<button aria-label='Subir archivos o imágenes' class='UbbAWe' />
+	[5] (158,435)<span  />
+[6] (445,435)<textarea aria-label='Buscar' class='gLFyf' id='APjFqb' role='combobox' title='Buscar' />
+[7] (727,435)<div  />
+	[8] (727,435)<div aria-label='Borrar' class='vOY7J M2vV3' role='button' />
+		[9] (727,435)<span  />
+[10] (809,435)<button class='plR5qb Y5MKCd' role='link' />
+	[11] (809,435)<div  />
+		[12] (776,435)<span  />
+		[13] (820,435)<span >Modo IA />
+[14] (374,483)<div aria-label='tur2_turnosgen _prod.sql server' class='lnnVSe' id='jZ2SBf' role='option' />
+	_prod.sql server
+[15] (414,514)<input aria-label='Buscar con Google' class='gNO89b' role='button' />
+[16] (589,514)<input aria-label='Voy a tener suerte' class='RNmpXc' />
+[17] (520,598)<a class='m5Qfy' role='link'>Consulta los anuncios más recientes de Google Cloud Next '26 />
+Google disponible en:
+[18] (570,666)<a href='https://www.google.com/setprefs?sig=0_XFEV976l74J00C-72u6WB9If528%3D&hl=es-419&source=homepage&sa=X&ved=0ahUKEwi9rYKGxoSUAxXnrZUCHSWPFfMQ2ZgBCB4'>Español (Latinoamérica) />
+Argentina
+[19] (107,975)<a class='pHiOh' href='https://about.google/?utm_source=google-AR&utm_medium=referral&utm_campaign=hp-footer&fg=1'>Sobre Google />
+[20] (221,975)<a class='pHiOh' href='https://www.google.com/intl/es_ar/ads/?subid=ww-ww-et-g-awa-a-g_hpafoot1_1!o2&utm_source=google.com&utm_medium=referral&utm_campaign=google_hpafooter&fg=1'>Publicidad />
+[21] (320,975)<a class='pHiOh' href='https://www.google.com/services/?subid=ww-ww-et-g-awa-a-g_hpbfoot1_1!o2&utm_source=google.com&utm_medium=referral&utm_campaign=google_hpbfooter&fg=1'>Negocios />
+Cómo funciona la Búsqueda
+[22] (663,975)<a class='pHiOh' href='https://policies.google.com/privacy?hl=es-AR&fg=1'>Privacidad />
+[23] (772,975)<a class='pHiOh' href='https://policies.google.com/terms?hl=es-AR&fg=1'>Condiciones />
+[24] (893,975)<div class='CcNe6e' role='button' />
+	[25] (893,975)<div >Configuración />
+
+</current_dom>
